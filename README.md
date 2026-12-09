@@ -36,3 +36,15 @@ This synthetic week has one incident of each type. The held-out period covers CP
 | Raw and engineered features | 30 | 5 | 9 | 85.7% | 76.9% |
 
 The engineered model flagged 20 of 24 gradual-degradation readings, four of five queue-depth spike readings, and all six workload-burst readings. It missed all four CPU-spike readings. This is a useful case to inspect in the CPU panel of the detection chart.
+
+## Replay held-out readings in the terminal
+
+Running `python src/detect_anomalies.py` also saves the fitted engineered model and the last six training readings for each cluster locally. With the project environment active, start the replay:
+
+```bash
+python src/replay.py --interval 1
+```
+
+Each second the terminal displays the next five-minute observation's UTC timestamp, cluster, score, and alert decision. Use Ctrl+C to stop or pass `--interval 0` to play the whole file at full speed. Replay reads the raw CSV sequentially, skips the training period, and calculates each score using the saved model, current observation, and recent cluster history. A zero denominator yields an unscored observation when a required feature is undefined.
+
+Run `python -m unittest discover -s tests -v` to check the pipeline, including score and alert parity between replay and batch over the full held-out period.

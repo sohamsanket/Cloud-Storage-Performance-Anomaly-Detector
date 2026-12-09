@@ -1,17 +1,21 @@
 """Fit a model per cluster and evaluate later observations."""
 
+import joblib
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 from sklearn.metrics import confusion_matrix, precision_score, recall_score
 
 from explore_data import CSV, METRICS, ROOT, load_metrics
-from feature_engineering import FEATURES, add_features
+from feature_engineering import FEATURES, WINDOW, add_features
 
 RESULT = ROOT / "data/processed/storage_predictions.csv"
 EVALUATION = ROOT / "reports/evaluation.csv"
 
 
-def detect(rows):
+MODELS = ROOT / "data/processed/replay_models.joblib"
+
+
+def detect(rows, replay_models=None):
     rows = add_features(rows)
     cutoff = rows["timestamp"].min() + pd.Timedelta(days=3)
     rows["split"] = "test"
@@ -37,6 +41,10 @@ def detect(rows):
             "recall": recall_score(truth, alerts, zero_division=0),
         })
         if name == "engineered":
+            if replay_models is not None:
+                history = rows.loc[rows["split"].eq("train"), ["timestamp", *METRICS]].tail(WINDOW)
+                key = (rows["cloud_provider"].iloc[0], rows["cluster_id"].iloc[0])
+                replay_models[key] = (model, cutoff, history.to_dict("records"))
             rows.loc[test, "anomaly_score"] = scores
             rows["predicted_anomaly"] = pd.Series(pd.NA, index=rows.index, dtype="boolean")
             rows.loc[test, "predicted_anomaly"] = alerts
@@ -44,10 +52,11 @@ def detect(rows):
 
 
 def main():
+    replay_models = {}
     predictions = []
     evaluations = []
     for _, cluster in load_metrics(CSV).groupby(["cloud_provider", "cluster_id"]):
-        rows, metrics = detect(cluster)
+        rows, metrics = detect(cluster, replay_models)
         predictions.append(rows)
         evaluations.extend(metrics)
     RESULT.parent.mkdir(parents=True, exist_ok=True)
@@ -55,6 +64,7 @@ def main():
     pd.concat(predictions).to_csv(RESULT, index=False)
     report = pd.DataFrame(evaluations)
     report.to_csv(EVALUATION, index=False)
+    joblib.dump(replay_models, MODELS)
     print(report.round(3).to_string(index=False))
 
 
