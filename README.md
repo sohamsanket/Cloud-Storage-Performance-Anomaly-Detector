@@ -48,3 +48,26 @@ python src/replay.py --interval 1
 Each second the terminal displays the next five-minute observation's UTC timestamp, cluster, score, and alert decision. Use Ctrl+C to stop or pass `--interval 0` to play the whole file at full speed. Replay reads the raw CSV sequentially, skips the training period, and calculates each score using the saved model, current observation, and recent cluster history. A zero denominator yields an unscored observation when a required feature is undefined.
 
 Run `python -m unittest discover -s tests -v` to check the pipeline, including score and alert parity between replay and batch over the full held-out period.
+
+## Monitor incidents
+
+The terminal replay opens an incident on a positive score, keeps its highest score and flagged-reading count, and closes it on the next scored normal reading. An unscored observation leaves the incident open. Each cluster has its own tracker.
+
+With the environment active and dependencies installed, launch the dashboard:
+
+```bash
+streamlit run src/dashboard.py
+```
+
+Choose a cluster and move the replay-time slider. The dashboard reconstructs the active incident, opening time, peak score, and incident history through that observation using the saved batch scores. Metric changes use up to six earlier observations as a baseline. Try January 7 at 07:25 UTC to see the workload burst. All six injected readings belong to one incident. An additional alert at 07:30 keeps it open until the normal reading at 07:35.
+
+## Evaluate incident detection across weeks
+
+```bash
+python src/detect_anomalies.py
+python src/evaluate_incidents.py
+```
+
+The evaluation freezes the reference model and scores eight new synthetic weeks (seeds 43–50). Each week is a separate incident-counting trial, with feature history carried across week boundaries. Noise varies while the daily workload profile, injection schedule and fault types stay fixed. An injection counts as caught when any of its readings raises an alert. Delay runs from injection start to the first such alert. A false incident has zero alerts during an injection.
+
+Across 56 days the model caught 48 of 56 injected incidents. All eight misses were CPU spikes. Median delay among detected events was five minutes, and six false incidents yielded 0.11 false incidents per day. Review the [weekly totals](reports/incident_weeks.csv) and [individual event delays](reports/incident_events.csv).

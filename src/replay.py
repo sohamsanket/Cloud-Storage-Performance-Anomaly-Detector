@@ -4,11 +4,12 @@ import argparse
 import csv
 import math
 import time
-from collections import deque
+from collections import defaultdict, deque
 
 import joblib
 import pandas as pd
 
+from incidents import IncidentTracker
 from detect_anomalies import MODELS
 from explore_data import CSV, METRICS
 from feature_engineering import FEATURES, WINDOW, add_features
@@ -46,6 +47,7 @@ def main():
     if not MODELS.exists():
         parser.exit(1, "Run python src/detect_anomalies.py first to train the replay models.\n")
     models = joblib.load(MODELS)
+    trackers = defaultdict(IncidentTracker)
     count = alerts = 0
     with CSV.open(newline="") as stream:
         for timestamp, (provider, cluster), score in replay(csv.DictReader(stream), models):
@@ -56,8 +58,12 @@ def main():
             if score is not None:
                 status = f"{'ALERT' if score > 0 else 'normal'}  score={score:+.6f}"
                 alerts += int(score > 0)
+            transition = trackers[provider, cluster].update(timestamp, score)
+            if transition:
+                status += f"  incident {transition}"
             print(f"{timestamp}  {provider}/{cluster}  {status}", flush=True)
-    print(f"Replayed {count} readings, {alerts} alerts.")
+    total = sum(len(tracker.incidents) for tracker in trackers.values())
+    print(f"Replayed {count} readings, {alerts} alerts, {total} incidents.")
 
 
 if __name__ == "__main__":
