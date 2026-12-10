@@ -125,3 +125,37 @@ ORDER BY timestamp DESC;
 ```
 
 With pgserver installed, `python -m unittest discover -s tests -v` includes a disposable PostgreSQL integration test covering duplicate imports, reading and score recovery, multiple clusters, open incidents and transaction rollback.
+
+## Phase 8 — Read-only REST API
+
+From the project root, activate the environment and use the same database configuration as Phase 7. This example uses the local pgserver runtime and the existing processed CSV.
+
+```bash
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip install pgserver==0.1.4
+export STORAGE_DATABASE_URL=local
+python src/storage.py
+python -m uvicorn api:app --app-dir src --host 127.0.0.1 --port 8018
+```
+
+Open [interactive API documentation](http://127.0.0.1:8018/docs) to try requests. The service binds to localhost and reads saved detector outputs. Each list response is a JSON array, newest first.
+
+| GET route | Response |
+| --- | --- |
+| /health | Checks database connectivity and the four tables |
+| /runs | Import IDs and creation timestamps |
+| /metrics | Storage readings, dataset split and injection labels |
+| /predictions | Scores, alert decisions and explanations. Use alerts_only=true for flagged readings |
+| /incidents | Opening timestamp, closing time, peak score and flagged reading count. Use open_only=true for incidents still open at the end of a saved run |
+
+Use `limit` (default 100, maximum 1000) and `offset` (default 0) to page through lists. Metrics, predictions and incidents default to the latest import. Pass the same `run_id` from /runs on each page to keep results consistent across new imports. Filter by `cloud_provider`, `cluster_id`, inclusive `start` and exclusive `end`. Use timestamps with a timezone. Incident time filters apply to the opening timestamp.
+
+```bash
+curl 'http://127.0.0.1:8018/runs?limit=1'
+curl 'http://127.0.0.1:8018/metrics?cluster_id=storage-01&limit=3'
+curl 'http://127.0.0.1:8018/predictions?alerts_only=true&start=2026-01-04T09:40:00Z&end=2026-01-04T10:00:00Z'
+curl 'http://127.0.0.1:8018/incidents?open_only=true'
+```
+
+An unknown run returns HTTP 404, invalid ranges or pagination return 422, and unavailable database queries return 503. A valid filter with no matches returns an empty list. Run `python -m unittest discover -s tests -v` with pgserver installed to exercise the HTTP endpoints against a disposable database.
