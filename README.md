@@ -90,3 +90,38 @@ Precision, recall and F1 count five-minute observations. Delay measures time to 
 For each metric, subtract the prior six-reading mean and divide by the prior standard deviation, with a minimum scale per metric to handle quiet periods. The rolling detector fires when any absolute standardized deviation exceeds five. On the original spike, CPU rose to 99.74% with the other metrics near normal. The forest combines evidence across features and its score stayed below zero. The CPU deviation reached +7.8, triggering the hybrid immediately. As high readings enter the rolling window the deviation can fall quickly.
 
 The hybrid uses the larger of the forest score and a bounded rolling margin, `0.1 * tanh(max_abs_z - 5)`. Positive values flag a reading. The scale is a heuristic and scores are uncalibrated. The processed CSV records both component values and an `alert_reason`. For forest alerts the explanation identifies the individual input whose replacement by its training median most reduces the score. This measures sensitivity and cannot establish the cause of a fault.
+
+## Phase 7 — PostgreSQL storage
+
+Each import saves an immutable snapshot of the processed CSV. After installing the project dependencies, use these commands for a local database on this Mac.
+
+```bash
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip install pgserver==0.1.4
+export STORAGE_DATABASE_URL=local
+python src/storage.py
+streamlit run src/dashboard.py
+```
+
+The optional pgserver runtime starts PostgreSQL on a local socket and keeps its files in `~/.storage-anomaly-pg` between launches. For a running PostgreSQL instance, set `STORAGE_DATABASE_URL` to its connection URL, for example `postgresql://localhost/storage_monitor`. The database must exist and the importing role needs permission to create tables. With the variable unset the dashboard loads the CSV.
+
+Run `python src/storage.py` after each new detector run. The file's SHA-256 digest identifies the run. Identical bytes reuse the saved run. A changed file creates another snapshot, even if only formatting changed. All writes commit together. The dashboard's PostgreSQL run selector lets you inspect earlier snapshots and reconstructs incident status through the selected replay time.
+
+| Table | Contents |
+| --- | --- |
+| storage_runs | Run ID and import timestamp |
+| storage_readings | Five metrics, split and synthetic labels for every reading |
+| storage_predictions | Scores, alert decision and explanation for scored readings |
+| storage_incidents | Opening timestamp, first normal reading time, peak score and alert count |
+
+The run ID, provider, cluster and UTC timestamp identify a reading. Each incident references its first flagged prediction. An open incident has a null closing time. To inspect recent incidents, run this query in your PostgreSQL client.
+
+```sql
+SELECT cloud_provider, cluster_id, timestamp AS opened, closed, peak_score, readings
+FROM storage_incidents
+WHERE run_id = (SELECT run_id FROM storage_runs ORDER BY created_at DESC LIMIT 1)
+ORDER BY timestamp DESC;
+```
+
+With pgserver installed, `python -m unittest discover -s tests -v` includes a disposable PostgreSQL integration test covering duplicate imports, reading and score recovery, multiple clusters, open incidents and transaction rollback.

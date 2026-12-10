@@ -1,5 +1,6 @@
 """Inspect the reference replay at any five-minute observation."""
 
+import os
 from dataclasses import asdict
 from pathlib import Path
 
@@ -22,11 +23,32 @@ def load_readings(path, modified):
     return data[data.split == "test"].sort_values("timestamp")
 
 
-path = ROOT / "data/processed/storage_predictions.csv"
-if not path.exists():
-    st.info("Run python src/detect_anomalies.py to generate the replay readings.")
+if os.environ.get("STORAGE_DATABASE_URL"):
+    import sqlalchemy as sa
+    from storage import database, read_run, runs
+
+    engine = st.cache_resource(database)()
+    if not sa.inspect(engine).has_table(runs.name):
+        st.info("Run python src/storage.py to import a detector run.")
+        st.stop()
+    with engine.connect() as connection:
+        saved = connection.execute(sa.select(runs).order_by(runs.c.created_at.desc())).all()
+    if not saved:
+        st.info("No runs have been imported yet.")
+        st.stop()
+    labels = {row.run_id: f"{row.created_at:%Y-%m-%d %H:%M} · {row.run_id[:8]}" for row in saved}
+    selected = st.sidebar.selectbox("PostgreSQL run", list(labels), format_func=labels.get)
+    data = read_run(engine, selected)
+    data = data[data.split == "test"]
+else:
+    path = ROOT / "data/processed/storage_predictions.csv"
+    if not path.exists():
+        st.info("Run python src/detect_anomalies.py to generate the replay readings.")
+        st.stop()
+    data = load_readings(path, path.stat().st_mtime_ns)
+if data.empty:
+    st.info("No test readings in this run.")
     st.stop()
-data = load_readings(path, path.stat().st_mtime_ns)
 groups = data.groupby(["cloud_provider", "cluster_id"])
 key = st.sidebar.selectbox("Storage cluster", list(groups.groups), format_func=" / ".join)
 rows = groups.get_group(key).reset_index(drop=True)

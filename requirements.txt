@@ -4,3 +4,5 @@ matplotlib>=3.7,<4
 scikit-learn>=1.5,<2
 joblib>=1.2,<2
 streamlit>=1.50,<2
+SQLAlchemy>=2.0,<3
+psycopg[binary]>=3.2,<4
