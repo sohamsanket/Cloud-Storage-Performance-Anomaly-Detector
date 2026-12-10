@@ -39,24 +39,37 @@ def simulate_metrics(workload, rng):
     }
 
 
-def generate_data(cloud_provider="aws", cluster_id="storage-01", seed=42):
+def generate_data(cloud_provider="aws", cluster_id="storage-01", seed=42, varied=False):
     """Return one cluster's telemetry with known anomaly labels."""
     rng = np.random.default_rng(seed)
     sample = np.arange(7 * SAMPLES_PER_DAY)
     daily_cycle = np.sin(2 * np.pi * (sample / SAMPLES_PER_DAY - 0.375))
     workload = np.clip(0.60 + 0.26 * daily_cycle + rng.normal(0, 0.04, len(sample)), 0.15, 0.97)
 
+    events = EVENTS
+    if varied:
+        workload = np.clip(np.roll(workload, rng.integers(0, SAMPLES_PER_DAY))
+                           * rng.uniform(0.85, 1.08), 0.15, 0.97)
+        events = []
+        for day, event_index in enumerate(rng.permutation(len(EVENTS))):
+            _, duration, event = EVENTS[event_index]
+            start = day * SAMPLES_PER_DAY + rng.integers(12, 240)
+            events.append((start, max(1, round(duration * rng.uniform(0.5, 1.6))), event))
+
+    metrics = simulate_metrics(workload, rng)
     data = pd.DataFrame({
         "timestamp": pd.date_range("2026-01-01", periods=len(sample), freq="5min", tz="UTC"),
         "cloud_provider": cloud_provider,
         "cluster_id": cluster_id,
-        **simulate_metrics(workload, rng),
+        **metrics,
         "is_injected_anomaly": False,
         "anomaly_type": "normal",
     })
 
-    for start, duration, event in EVENTS:
+    for start, duration, event in events:
         rows = slice(start, start + duration - 1)  # pandas .loc includes both endpoints.
+        if varied:
+            baseline = data.loc[rows, list(metrics)].copy()
         if event == "latency_spike":
             data.loc[rows, "latency_ms"] += 25
         elif event == "iops_drop":
@@ -80,6 +93,9 @@ def generate_data(cloud_provider="aws", cluster_id="storage-01", seed=42):
             for metric, values in simulate_metrics(burst, rng).items():
                 data.loc[rows, metric] = values
 
+        if varied:
+            severity = rng.uniform(0.45, 1.0)
+            data.loc[rows, list(metrics)] = baseline + severity * (data.loc[rows, list(metrics)] - baseline)
         data.loc[rows, "is_injected_anomaly"] = True
         data.loc[rows, "anomaly_type"] = event
 

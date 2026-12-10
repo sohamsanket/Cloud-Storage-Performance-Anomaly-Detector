@@ -5,6 +5,7 @@ import pandas as pd
 from sklearn.ensemble import IsolationForest
 from sklearn.metrics import confusion_matrix, precision_score, recall_score
 
+from scoring import explain_alerts, score_readings
 from explore_data import CSV, METRICS, ROOT, load_metrics
 from feature_engineering import FEATURES, WINDOW, add_features
 
@@ -26,13 +27,26 @@ def detect(rows, replay_models=None):
     if not train.any() or not test.any():
         raise ValueError("Each cluster needs complete features before and after day three.")
 
+    raw = IsolationForest(n_estimators=150, contamination=0.02, random_state=42)
+    raw.fit(rows.loc[train, list(METRICS)])
+    model = IsolationForest(n_estimators=150, contamination=0.02, random_state=42)
+    model.fit(rows.loc[train, FEATURES])
+    scores = score_readings(model, rows, rows.index[test])
+    scores.insert(0, "raw", -raw.decision_function(rows.loc[test, list(METRICS)]))
+    if replay_models is not None:
+        history = rows.loc[rows["split"].eq("train"), ["timestamp", *METRICS]].tail(WINDOW)
+        key = (rows["cloud_provider"].iloc[0], rows["cluster_id"].iloc[0])
+        replay_models[key] = (model, cutoff, history.to_dict("records"))
+
+    rows["forest_score"] = scores.forest
+    rows["rolling_z_margin"] = scores.rolling_z
+    rows["anomaly_score"] = scores.hybrid
+    rows["alert_reason"] = explain_alerts(model, rows, scores, rows.loc[train, FEATURES])
+    rows["predicted_anomaly"] = (scores.hybrid > 0).astype("boolean")
     evaluations = []
-    for name, columns in [("raw", list(METRICS)), ("engineered", FEATURES)]:
-        model = IsolationForest(n_estimators=150, contamination=0.02, random_state=42)
-        model.fit(rows.loc[train, columns])
-        scores = -model.decision_function(rows.loc[test, columns])
-        alerts = scores > 0
-        truth = rows.loc[test, "is_injected_anomaly"]
+    truth = rows.loc[test, "is_injected_anomaly"]
+    for name, values in scores.items():
+        alerts = values > 0
         tn, fp, fn, tp = confusion_matrix(truth, alerts, labels=[False, True]).ravel()
         evaluations.append({
             "cloud_provider": rows["cloud_provider"].iloc[0], "cluster_id": rows["cluster_id"].iloc[0],
@@ -40,14 +54,6 @@ def detect(rows, replay_models=None):
             "true_positive": tp, "precision": precision_score(truth, alerts, zero_division=0),
             "recall": recall_score(truth, alerts, zero_division=0),
         })
-        if name == "engineered":
-            if replay_models is not None:
-                history = rows.loc[rows["split"].eq("train"), ["timestamp", *METRICS]].tail(WINDOW)
-                key = (rows["cloud_provider"].iloc[0], rows["cluster_id"].iloc[0])
-                replay_models[key] = (model, cutoff, history.to_dict("records"))
-            rows.loc[test, "anomaly_score"] = scores
-            rows["predicted_anomaly"] = pd.Series(pd.NA, index=rows.index, dtype="boolean")
-            rows.loc[test, "predicted_anomaly"] = alerts
     return rows, evaluations
 
 

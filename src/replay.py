@@ -9,6 +9,7 @@ from collections import defaultdict, deque
 import joblib
 import pandas as pd
 
+from scoring import score_readings
 from incidents import IncidentTracker
 from detect_anomalies import MODELS
 from explore_data import CSV, METRICS
@@ -31,10 +32,11 @@ def replay(records, models):
         if any(not math.isfinite(v) or v < 0 for v in values.values()) or values["cpu_percent"] > 100:
             raise ValueError(f"Invalid storage metric for {key} at {timestamp}")
         history.append({"timestamp": timestamp, **values})
-        current = add_features(pd.DataFrame(history)).tail(1)[FEATURES]
+        window = add_features(pd.DataFrame(history))
+        current = window.tail(1)[FEATURES]
         score = None
         if current.notna().all(axis=None):
-            score = -model.decision_function(current)[0]
+            score = score_readings(model, window, current.index).hybrid.iloc[0]
         yield timestamp, key, score
 
 

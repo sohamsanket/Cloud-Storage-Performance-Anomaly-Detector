@@ -49,6 +49,10 @@ else:
 anchor = incident.start if incident else now
 baseline = rows[rows.timestamp < anchor].tail(6)
 latest = visible.iloc[-1]
+if incident and "alert_reason" in visible:
+    reasons = visible.loc[visible.timestamp >= incident.start, "alert_reason"].dropna()
+    if not reasons.empty:
+        st.write("Latest alert evidence", reasons.iloc[-1])
 st.caption("Changes are relative to the preceding 30-minute mean, anchored at incident start while active.")
 for column, (metric, label) in zip(st.columns(len(LABELS)), LABELS.items()):
     change = None if baseline.empty else f"{latest[metric] - baseline[metric].mean():+,.2f}"

@@ -1,3 +1,5 @@
 cloud_provider,cluster_id,model,true_negative,false_positive,false_negative,true_positive,precision,recall
 aws,storage-01,raw,1109,4,10,29,0.8787878787878788,0.7435897435897436
-aws,storage-01,engineered,1108,5,9,30,0.8571428571428571,0.7692307692307693
+aws,storage-01,forest,1108,5,9,30,0.8571428571428571,0.7692307692307693
+aws,storage-01,rolling_z,1111,2,36,3,0.6,0.07692307692307693
+aws,storage-01,hybrid,1108,5,7,32,0.8648648648648649,0.8205128205128205

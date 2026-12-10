@@ -82,6 +82,22 @@ class PipelineTests(unittest.TestCase):
         relabeled, _ = detect(self.data.assign(is_injected_anomaly=False, anomaly_type="normal"))
         pd.testing.assert_series_equal(relabeled.anomaly_score, self.rows.anomaly_score)
 
+    def test_hybrid_alerts_and_reasons(self):
+        test = self.rows[self.rows.split == "test"]
+        alerts = (test.forest_score > 0) | (test.rolling_z_margin > 0)
+        self.assertTrue(test.predicted_anomaly.eq(alerts).all())
+        self.assertTrue(test.alert_reason.ne("").eq(alerts).all())
+        cpu = test[test.anomaly_type == "cpu_spike"]
+        self.assertIn("cpu_percent", cpu.alert_reason.iloc[0])
+        self.assertLess(cpu.forest_score.iloc[0], 0)
+
+    def test_varied_scenarios(self):
+        first = generate_data(seed=101, varied=True)
+        second = generate_data(seed=102, varied=True)
+        pd.testing.assert_frame_equal(first, generate_data(seed=101, varied=True))
+        self.assertEqual(first.anomaly_type.nunique(), 8)
+        self.assertFalse(first.is_injected_anomaly.equals(second.is_injected_anomaly))
+
     def test_detection_chart(self):
         test = self.rows[self.rows.split == "test"]
         with tempfile.TemporaryDirectory() as folder:

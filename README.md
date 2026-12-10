@@ -1,6 +1,6 @@
 # Cloud Storage Performance Anomaly Detector
 
-A local Python pipeline simulates a week of cloud storage telemetry, checks the readings, and flags unusual five-minute intervals with Isolation Forest. Each row belongs to a storage cluster and has a UTC timestamp.
+A local Python pipeline simulates a week of cloud storage telemetry, checks the readings, and flags unusual five-minute intervals with Isolation Forest and rolling Z-scores. Each row belongs to a storage cluster and has a UTC timestamp.
 
 ## Run the pipeline
 
@@ -21,21 +21,23 @@ python src/visualize.py
 1. **Generate.** A daily workload drives IOPS and throughput. Higher demand raises latency and queue depth as storage approaches capacity. The generator adds seven labeled events and saves the readings to [the raw CSV](data/raw/storage_metrics.csv).
 2. **Explore.** The exploration script checks required fields, metric ranges, five-minute spacing by cluster, and agreement between injection labels. It prints summary statistics and marks all seven events on the [weekly chart](reports/figures/storage_metrics.png).
 3. **Build features.** The detector calls [feature_engineering.py](src/feature_engineering.py) on each cluster in chronological order. Prior six-reading averages describe recent latency, IOPS, throughput, and queue depth. Prior latency standard deviation captures variability. One-step percentage changes capture abrupt drops or bursts. Latency per 1,000 IOPS can expose slow responses at modest load. Rolling windows exclude the current reading. The first six readings and rows with undefined ratios have incomplete features.
-4. **Detect.** Two Isolation Forest models train on complete readings from the first three days per cluster, including any incidents in that period. One uses the five raw metrics and the other adds the engineered features. Both score the same complete observations in the final four days. The 2% contamination setting selects a decision threshold using training scores. Injection labels are used only for checking and evaluating the data. The [processed CSV](data/processed/storage_predictions.csv) contains features, split membership, and the engineered model's predictions. Positive scores indicate an alert. Unscored rows have empty prediction and score fields.
+4. **Detect.** Two Isolation Forest models train on complete readings from the first three days per cluster, including any incidents in that period. One uses the five raw metrics and the other adds the engineered features. Both score the same complete observations in the final four days. The 2% contamination setting selects a decision threshold using training scores. Injection labels are used only for checking and evaluating the data. The [processed CSV](data/processed/storage_predictions.csv) contains features, split membership, and the hybrid predictions and alert explanations. Positive scores indicate an alert. Unscored rows have empty prediction and score fields.
 5. **Review.** The [detection chart](reports/figures/detections.png) overlays injected events and predicted alerts on the five storage metrics and the anomaly score. The dashed score line is the alert threshold.
 
 ## Interpret the evaluation
 
-The [evaluation CSV](reports/evaluation.csv) compares both models on held-out five-minute readings. A true positive is an alert during an injected event. A false positive is an alert during a normal interval. A false negative is an injected interval the model missed. Precision measures the share of alerts that match an injection. Recall measures the share of injected readings flagged.
+The [evaluation CSV](reports/evaluation.csv) compares four detectors on held-out five-minute readings. A true positive is an alert during an injected event. A false positive is an alert during a normal interval. A false negative is an injected interval the model missed. Precision measures the share of alerts that match an injection. Recall measures the share of injected readings flagged.
 
 This synthetic week has one incident of each type. The held-out period covers CPU and queue-depth spikes, gradual degradation, and a workload burst. The latency spike, IOPS drop, and throughput degradation fall in training. These results describe this split of this simulated cluster.
 
 | Model | True positives | False positives | Missed readings | Precision | Recall |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Raw metrics | 29 | 4 | 10 | 87.9% | 74.4% |
-| Raw and engineered features | 30 | 5 | 9 | 85.7% | 76.9% |
+| Forest with engineered features | 30 | 5 | 9 | 85.7% | 76.9% |
+| Rolling Z-score | 3 | 2 | 36 | 60.0% | 7.7% |
+| Hybrid | 32 | 5 | 7 | 86.5% | 82.1% |
 
-The engineered model flagged 20 of 24 gradual-degradation readings, four of five queue-depth spike readings, and all six workload-burst readings. It missed all four CPU-spike readings. This is a useful case to inspect in the CPU panel of the detection chart.
+The engineered model flagged 20 of 24 gradual-degradation readings, four of five queue-depth spike readings, and all six workload-burst readings. It missed all four CPU-spike readings. The hybrid flagged the first CPU-spike reading. Inspect January 4 at 09:40 UTC in the dashboard.
 
 ## Replay held-out readings in the terminal
 
@@ -61,7 +63,7 @@ streamlit run src/dashboard.py
 
 Choose a cluster and move the replay-time slider. The dashboard reconstructs the active incident, opening time, peak score, and incident history through that observation using the saved batch scores. Metric changes use up to six earlier observations as a baseline. Try January 7 at 07:25 UTC to see the workload burst. All six injected readings belong to one incident. An additional alert at 07:30 keeps it open until the normal reading at 07:35.
 
-## Evaluate incident detection across weeks
+## Reproduce the original forest-only incident benchmark
 
 ```bash
 python src/detect_anomalies.py
@@ -71,3 +73,20 @@ python src/evaluate_incidents.py
 The evaluation freezes the reference model and scores eight new synthetic weeks (seeds 43–50). Each week is a separate incident-counting trial, with feature history carried across week boundaries. Noise varies while the daily workload profile, injection schedule and fault types stay fixed. An injection counts as caught when any of its readings raises an alert. Delay runs from injection start to the first such alert. A false incident has zero alerts during an injection.
 
 Across 56 days the model caught 48 of 56 injected incidents. All eight misses were CPU spikes. Median delay among detected events was five minutes, and six false incidents yielded 0.11 false incidents per day. Review the [weekly totals](reports/incident_weeks.csv) and [individual event delays](reports/incident_events.csv).
+
+
+## Phase 6 — Hybrid detection
+
+Run `python src/benchmark.py` to reproduce the [detector comparison](reports/benchmark.csv) and [event breakdown](reports/benchmark_events.csv). The benchmark trains once on the first three days of the reference week and compares all three methods on identical observations from seeds 101–112. Each new week varies the workload amplitude and time of peak demand, event order, onset, duration and severity. The spike schedule and measurements are synthetic.
+
+| Detector | Precision | Recall | F1 | Incidents caught | Median delay | False incidents/day |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Forest | 78.8% | 52.0% | 0.626 | 54/84 | 5 min | 0.69 |
+| Rolling Z-score | 64.1% | 6.9% | 0.124 | 50/84 | 0 min | 0.33 |
+| Hybrid | 78.3% | 56.5% | 0.657 | 65/84 | 0 min | 0.75 |
+
+Precision, recall and F1 count five-minute observations. Delay measures time to the first flagged observation among detected events. The hybrid caught eight of twelve CPU spikes and five of twelve throughput degradations. The forest caught zero and two respectively. The hybrid is the default because it caught eleven additional incidents with five additional false incidents over 84 days.
+
+For each metric, subtract the prior six-reading mean and divide by the prior standard deviation, with a minimum scale per metric to handle quiet periods. The rolling detector fires when any absolute standardized deviation exceeds five. On the original spike, CPU rose to 99.74% with the other metrics near normal. The forest combines evidence across features and its score stayed below zero. The CPU deviation reached +7.8, triggering the hybrid immediately. As high readings enter the rolling window the deviation can fall quickly.
+
+The hybrid uses the larger of the forest score and a bounded rolling margin, `0.1 * tanh(max_abs_z - 5)`. Positive values flag a reading. The scale is a heuristic and scores are uncalibrated. The processed CSV records both component values and an `alert_reason`. For forest alerts the explanation identifies the individual input whose replacement by its training median most reduces the score. This measures sensitivity and cannot establish the cause of a fault.
