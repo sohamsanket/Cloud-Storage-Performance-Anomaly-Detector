@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel
 
-from storage import database, incidents, predictions, readings, runs
+from storage import database, incidents, predictions, readings, runs, streams, keys
 
 
 @asynccontextmanager
@@ -149,3 +149,37 @@ def history(filters: Selection, open_only: bool = False) -> list[Incident]:
     if open_only:
         return filters.fetch(incidents, incidents.c.closed.is_(None))
     return filters.fetch(incidents)
+
+
+class LiveReading(Metric):
+    anomaly_score: float | None
+    alert_reason: str | None
+
+
+class Snapshot(BaseModel):
+    run_id: str
+    position: int
+    updated_at: datetime
+    history: list[LiveReading]
+    incidents: list[Incident]
+
+
+@app.get("/live")
+def live(request: Request, limit: Limit = 72) -> Snapshot:
+    """Current stream, recent observations and ten latest incidents, newest first."""
+    engine = request.app.state.engine
+    with engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+        if not sa.inspect(connection).has_table(streams.name):
+            raise HTTPException(404, "Start the monitoring worker first.")
+        stream = connection.execute(sa.select(streams).where(streams.c.position > 0).order_by(
+            streams.c.updated_at.desc()).limit(1)).first()
+        if stream is None:
+            raise HTTPException(404, "Waiting for the first observation.")
+        joined = readings.outerjoin(predictions, sa.and_(*(readings.c[k] == predictions.c[k] for k in keys)))
+        recent = sa.select(readings, predictions.c.anomaly_score, predictions.c.alert_reason).select_from(
+            joined).where(readings.c.run_id == stream.run_id).order_by(readings.c.timestamp.desc()).limit(limit)
+        events = sa.select(incidents).where(incidents.c.run_id == stream.run_id).order_by(
+            incidents.c.timestamp.desc()).limit(10)
+        return Snapshot(run_id=stream.run_id, position=stream.position, updated_at=stream.updated_at,
+                        history=connection.execute(recent).mappings().all(),
+                        incidents=connection.execute(events).mappings().all())

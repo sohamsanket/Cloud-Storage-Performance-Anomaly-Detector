@@ -4,6 +4,7 @@ import os
 from dataclasses import asdict
 from pathlib import Path
 
+import httpx
 import pandas as pd
 import streamlit as st
 
@@ -15,6 +16,62 @@ LABELS = {"latency_ms": "Latency (ms)", "iops": "IOPS", "throughput_mbps": "Thro
 
 st.set_page_config(page_title="Storage incident monitor", layout="wide")
 st.title("Storage incident monitor")
+
+
+@st.fragment(run_every=2)
+def live_view():
+    endpoint = os.environ.get("STORAGE_API_URL", "http://127.0.0.1:8018").rstrip("/")
+    try:
+        response = httpx.get(f"{endpoint}/live", timeout=3)
+        if response.status_code == 404:
+            st.info("Waiting for telemetry. Start the monitoring worker and check the API version.")
+            return
+        response.raise_for_status()
+    except httpx.HTTPError:
+        st.error("Live API unavailable. Retrying in two seconds.")
+        return
+
+    snapshot = response.json()
+    data = pd.DataFrame(snapshot["history"]).iloc[::-1]
+    data["timestamp"] = pd.to_datetime(data.timestamp, utc=True)
+    current = data.iloc[-1]
+    age = max(0, int((pd.Timestamp.now(tz="UTC") - pd.Timestamp(snapshot["updated_at"])).total_seconds()))
+    st.caption(f"SIMULATION  /  {current.cloud_provider}  /  {current.cluster_id}   ·   "
+               f"{snapshot['position']:,} readings   ·   Last update {age}s ago")
+    if age > 10:
+        st.warning("No new reading in ten seconds. Showing the last saved state.")
+    events = pd.DataFrame(snapshot["incidents"])
+    if not events.empty:
+        events["timestamp"] = pd.to_datetime(events.timestamp, utc=True)
+        events["closed"] = pd.to_datetime(events.closed, utc=True)
+    if not events.empty and pd.isna(events.closed.iloc[0]):
+        active = events.iloc[0]
+        st.error(f"Incident open since {active.timestamp:%b %d %H:%M UTC} · "
+                 f"flagged readings {active.readings} · peak score {active.peak_score:.3f}")
+    elif pd.isna(current.anomaly_score):
+        st.warning("Latest reading could not be scored.")
+    else:
+        st.success("No active incident")
+    if current.alert_reason:
+        st.write("Alert evidence", current.alert_reason)
+    st.subheader(f"Simulated time · {current.timestamp:%b %d, %H:%M UTC}")
+    for column, (metric, label) in zip(st.columns(len(LABELS)), LABELS.items()):
+        column.metric(label, f"{current[metric]:,.2f}")
+    options = {**LABELS, "anomaly_score": "Anomaly score"}
+    metric = st.selectbox("Recent history", list(options), format_func=options.get, key="live_metric")
+    st.line_chart(data.set_index("timestamp")[[metric]], y_label=options[metric])
+    st.subheader("Recent incidents")
+    if events.empty:
+        st.write("No incidents recorded yet.")
+    else:
+        st.dataframe(events[["timestamp", "closed", "peak_score", "readings"]].rename(
+            columns={"timestamp": "opened"}), hide_index=True)
+
+
+mode = st.sidebar.radio("View", ["Replay", "Live"], index=1 if os.getenv("STORAGE_API_URL") else 0)
+if mode == "Live":
+    live_view()
+    st.stop()
 
 
 @st.cache_data

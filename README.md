@@ -159,3 +159,31 @@ curl 'http://127.0.0.1:8018/incidents?open_only=true'
 ```
 
 An unknown run returns HTTP 404, invalid ranges or pagination return 422, and unavailable database queries return 503. A valid filter with no matches returns an empty list. Run `python -m unittest discover -s tests -v` with pgserver installed to exercise the HTTP endpoints against a disposable database.
+
+## Phase 9 — Continuous synthetic monitoring
+
+The worker reads one observation at a time from the reference AWS cluster (storage-01). After the four held-out days, it generates successive weeks with varied workloads and incidents. Each step represents five simulated minutes. The worker runs independently of the dashboard.
+
+Install the project dependencies and pgserver as in Phase 7. Run `python src/detect_anomalies.py` once if the local model is missing. From the repository root, use three terminals.
+
+**1. Start the worker**
+
+```bash
+STORAGE_DATABASE_URL=local .venv/bin/python src/monitor.py --interval 1
+```
+
+**2. Serve the API**
+
+```bash
+STORAGE_DATABASE_URL=local .venv/bin/python -m uvicorn api:app --app-dir src --host 127.0.0.1 --port 8018
+```
+
+**3. Start Streamlit**
+
+```bash
+STORAGE_DATABASE_URL=local STORAGE_API_URL=http://127.0.0.1:8018 .venv/bin/streamlit run src/dashboard.py --server.address 127.0.0.1 --server.port 8514
+```
+
+Open the [live dashboard](http://127.0.0.1:8514). Live mode polls [GET /live](http://127.0.0.1:8018/live?limit=3) every two seconds and warns after ten seconds without an update. The endpoint returns the most recently updated stream, its progress, the latest 72 observations by default and up to ten incidents. Use Replay in the sidebar to inspect saved runs.
+
+Stop the worker with Ctrl+C or add `--count 120` for a bounded run. Each step locks its PostgreSQL cursor and saves the reading, prediction, incident changes and cursor in one transaction. Restarting with identical model and CSV bytes resumes at the first uncommitted observation. Changing either creates a separate stream. The worker keeps growing the database while running. For a remote PostgreSQL instance use the same database URL in all three terminals.

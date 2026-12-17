@@ -38,6 +38,8 @@ def explain_alerts(model, rows, scores, training):
     for metric in deviations:
         z = deviations[metric]
         hit = z.abs() > THRESHOLD
+        if not hit.any():
+            continue
         reasons.loc[hit] += metric + " z=" + z[hit].map("{:+.1f}".format) + " "
     alerts = scores.index[scores.forest > 0]
     if len(alerts):

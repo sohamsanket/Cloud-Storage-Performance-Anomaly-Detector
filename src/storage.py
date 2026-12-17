@@ -137,3 +137,12 @@ if __name__ == "__main__":
         for table in (readings, predictions, incidents):
             count = connection.scalar(sa.select(sa.func.count()).select_from(table).where(table.c.run_id == run_id))
             print(f"{table.name}: {count}")
+
+
+# Live runs share the historical tables and have a separate progress record.
+streams = sa.Table(
+    "storage_streams", schema,
+    sa.Column("run_id", sa.ForeignKey(runs.c.run_id), primary_key=True),
+    sa.Column("position", sa.Integer, nullable=False),
+    sa.Column("updated_at", utc_time, nullable=False, server_default=sa.func.now()),
+)
