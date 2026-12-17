@@ -1,0 +1,7 @@
+**
+!requirements.txt
+!src/
+!src/*.py
+!data/
+!data/raw/
+!data/raw/storage_metrics.csv

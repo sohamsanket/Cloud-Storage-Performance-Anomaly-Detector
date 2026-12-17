@@ -187,3 +187,23 @@ STORAGE_DATABASE_URL=local STORAGE_API_URL=http://127.0.0.1:8018 .venv/bin/strea
 Open the [live dashboard](http://127.0.0.1:8514). Live mode polls [GET /live](http://127.0.0.1:8018/live?limit=3) every two seconds and warns after ten seconds without an update. The endpoint returns the most recently updated stream, its progress, the latest 72 observations by default and up to ten incidents. Use Replay in the sidebar to inspect saved runs.
 
 Stop the worker with Ctrl+C or add `--count 120` for a bounded run. Each step locks its PostgreSQL cursor and saves the reading, prediction, incident changes and cursor in one transaction. Restarting with identical model and CSV bytes resumes at the first uncommitted observation. Changing either creates a separate stream. The worker keeps growing the database while running. For a remote PostgreSQL instance use the same database URL in all three terminals.
+
+## Phase 10 — Start the monitoring stack with Docker
+
+With Docker Engine and Compose v2 or later running, execute this command in the repository root.
+
+```bash
+docker compose up --build -d
+```
+
+The first build installs dependencies and trains the model from the bundled synthetic CSV inside the Linux image. PostgreSQL starts with a dedicated data volume. The one-time `init` service imports the reference run and exits successfully before the API and worker start. The dashboard waits for API health. Check startup with `docker compose ps -a` and inspect issues with `docker compose logs --tail 50`.
+
+- [Live dashboard](http://127.0.0.1:8515) refreshes every two seconds. Switch to Replay to inspect the imported run.
+- [API documentation](http://127.0.0.1:8019/docs) lists available queries.
+- [Latest reading](http://127.0.0.1:8019/live?limit=1) shows the simulated timestamp, score and stream position. Refresh to confirm progress.
+
+The API and dashboard bind to loopback on the host. PostgreSQL has networking disabled and accepts local connections through a shared Unix socket. Keep this stack on a trusted development machine. Its database is independent of the native pgserver data directory.
+
+To change the host ports or seconds between readings, set `API_PORT`, `DASHBOARD_PORT` or `MONITOR_INTERVAL` in a local .env file. Defaults are 8019, 8515 and 1. Use `docker compose stop worker` to pause and `docker compose start worker` to resume. The dashboard marks a pause after ten seconds.
+
+Use `docker compose down` to stop the stack and retain the named volumes. Run `docker compose up -d` to reuse the image and resume progress. Rebuilding with a different model or input creates a new stream. The synthetic worker adds data continuously while running.

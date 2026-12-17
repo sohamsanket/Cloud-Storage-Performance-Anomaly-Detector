@@ -1,0 +1,80 @@
+name: storage-monitor
+
+x-app: &app
+  image: storage-monitor:local
+  pull_policy: never
+  restart: unless-stopped
+  environment: &environment
+    STORAGE_DATABASE_URL: postgresql://postgres@/storage_monitor?host=/var/run/postgresql
+  volumes:
+    - socket:/var/run/postgresql:ro
+
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: storage_monitor
+      POSTGRES_HOST_AUTH_METHOD: trust
+    # Only the containers with the socket volume can reach PostgreSQL.
+    command: ["postgres", "-c", "listen_addresses="]
+    network_mode: none
+    volumes:
+      - database:/var/lib/postgresql/data
+      - socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /var/lib/postgresql/data/postmaster.pid && head -1 /var/lib/postgresql/data/postmaster.pid | grep -qx 1 && pg_isready -U postgres -d storage_monitor"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  init:
+    <<: *app
+    build: .
+    restart: "no"
+    command: ["python", "src/storage.py"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: ["python", "src/monitor.py", "--interval", "${MONITOR_INTERVAL:-1}"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  api:
+    <<: *app
+    command: ["python", "-m", "uvicorn", "api:app", "--app-dir", "src", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:${API_PORT:-8019}:8000"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  dashboard:
+    <<: *app
+    environment:
+      <<: *environment
+      STORAGE_API_URL: http://api:8000
+    command: ["streamlit", "run", "src/dashboard.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8515}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  database:
+  socket:
